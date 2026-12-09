@@ -1,0 +1,11 @@
+{
+  "domain": "swv_schedule_cache",
+  "name": "SWV Schedule Cache",
+  "version": "1.0.0",
+  "dependencies": [
+    "zha"
+  ],
+  "documentation": "https://github.com/xiaoliu0001/swv-schedule",
+  "codeowners": [],
+  "iot_class": "local_push"
+}
