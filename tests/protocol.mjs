@@ -33,6 +33,17 @@ test('visual editor lists renamed ZHA valves but never other devices',async()=>{
  const dev={identifiers:[['zha',ieee]],model:'SWV-ZF2',manufacturer:'SONOFF',name_by_user:'Garden'};
  assert.deepEqual(valveChoices([dev,{...dev,model:'Switch'},{...dev,identifiers:[['mqtt',ieee]]}]),[{ieee,name:'Garden',model:'SWV-ZF2'}]);
 });
+test('known models restrict endpoints and volume while preserving intermittent wire mode',async()=>{
+ const {valveProfile,validateTarget}=await import('../swv-schedule.js');
+ for(const [model,outlets,volume] of [['ZF2',2,true],['ZF2E',2,true],['ZF2U',2,true],['ZFE',1,true],['ZFU',1,true],['ZNE',1,false],['ZNU',1,false]]){
+   const caps=valveProfile(' swv-'+model+' ');
+   assert.deepEqual(caps,{outlets,volume});
+   validateTarget(caps,outlets,null);
+   assert.throws(()=>validateTarget(caps,outlets+1,null));
+   if(volume)validateTarget(caps,1,{mode:1});else assert.throws(()=>validateTarget(caps,1,{mode:'1'}));
+   const plan={...p,mode:2,on:2,off:3};validateTarget(caps,1,plan);assert.equal(encode(plan)[8],2);
+ }
+});
 test('dual valve uses one device and separate endpoint/slot reports',async()=>{
  const {outletCount,reportKey}=await import('../swv-schedule.js');
  for(const m of ['SWV-ZF2','SWV-ZF2E','SWV-ZN2U'])assert.equal(outletCount(m),2);

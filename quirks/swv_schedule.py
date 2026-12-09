@@ -1,4 +1,4 @@
-"""Optional schedule-only ZHA quirk for SONOFF dual-channel SWV valves."""
+"""Optional schedule-only ZHA quirk for SONOFF SWV valves."""
 import zigpy.types as t
 from zigpy.zcl import foundation
 from zhaquirks import CustomCluster
@@ -44,9 +44,17 @@ class ScheduleCluster(CustomCluster):
 
 
 (QuirkBuilder("SONOFF", "SWV-ZF2E")
+ .also_applies_to("SONOFF", "SWV-ZF2")
  .also_applies_to("SONOFF", "SWV-ZF2U")
  .also_applies_to("SONOFF", "SWV-ZN2E")
  .also_applies_to("SONOFF", "SWV-ZN2U")
  .replaces(ScheduleCluster, endpoint_id=1)
  .replaces(ScheduleCluster, endpoint_id=2)
+ .add_to_registry())
+
+(QuirkBuilder("SONOFF", "SWV-ZFE")
+ .also_applies_to("SONOFF", "SWV-ZFU")
+ .also_applies_to("SONOFF", "SWV-ZNE")
+ .also_applies_to("SONOFF", "SWV-ZNU")
+ .replaces(ScheduleCluster, endpoint_id=1)
  .add_to_registry())

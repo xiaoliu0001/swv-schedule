@@ -70,7 +70,18 @@ export function decode(bytes) {
     amount:b.getUint16(20),limit:b.getUint16(22)};
   encode(p); return p;
 }
+const profiles=new Map([
+  ...['SWV-ZF2','SWV-ZF2E','SWV-ZF2U'].map(m=>[m,{outlets:2,volume:true}]),
+  ...['SWV-ZFE','SWV-ZFU'].map(m=>[m,{outlets:1,volume:true}]),
+  ...['SWV-ZNE','SWV-ZNU'].map(m=>[m,{outlets:1,volume:false}])
+]);
+export function valveProfile(model){return profiles.get(model?.trim().toUpperCase());}
+export function validateTarget(profile,ep,plan){
+  integer(ep,1,profile.outlets,'Endpoint');
+  if(plan && !profile.volume && +plan.mode===1)throw Error('Select duration or intermittent watering for this valve.');
+}
 export function outletCount(model){
+  if(valveProfile(model))return valveProfile(model).outlets;
   return /^SWV-Z[FN]2/i.test(model??'')?2:1;
 }
 export function reportKey(ep,slot){return ep+':'+slot;}
@@ -236,7 +247,10 @@ class SwvSchedule extends SingleOutletSchedule {
   getGridOptions() { return {columns:'full',rows:'auto'}; }
 
   setConfig(config) {
-    this.modern=config.outlets===2 && (!config.model || config.model.toUpperCase()==='SWV-ZF2');
+    const profile=valveProfile(config.model);
+    this.profile=profile??{outlets:config.outlets,volume:true};
+    this.modern=Boolean(profile)||(!config.model && config.outlets===2);
+    if(profile)config={...config,outlets:profile.outlets,endpoint:profile.outlets===1?1:config.endpoint};
     if(!this.modern){super.setConfig(config);return;}
     if (config.ieee && !addr.test(config.ieee))
       throw Error('Invalid water valve configuration');
@@ -244,10 +258,18 @@ class SwvSchedule extends SingleOutletSchedule {
     this.selected=null; this.day=null; this.week=0; this.staged=new Map(); this.drafts=new Map(); this.cacheState=null; if(this.h)this.hass=this.h; this.render();
   }
   set hass(hass) {
+    if(!this.config?.model && this.config?.ieee && hass.devices){
+      const address=this.config.ieee.toLowerCase();
+      const device=valveChoices(Object.values(hass.devices)).find(d=>d.ieee===address);
+      if(device){this.h=hass;this.setConfig({...this.config,model:device.model});return;}
+    }
     if(!this.modern){super.hass=hass;return;}
     this.h=hass;
     if(!this.config)return;
-    const bundled=Boolean(hass.services?.swv_valve_schedule?.send);
+    const suffix=(this.config.ieee??'').replaceAll(':','').toLowerCase();
+    const bundled=Boolean(hass.services?.swv_valve_schedule?.send) &&
+      (Boolean(hass.states?.['sensor.swv_valve_schedule_'+suffix]) ||
+       (!hass.services?.swv_schedule_cache?.send && (!this.config.model || this.config.model.trim().toUpperCase()==='SWV-ZF2')));
     this.sendDomain=bundled?'swv_valve_schedule':'swv_schedule_cache';
     const state=hass.states?.[(bundled?'sensor.swv_valve_schedule_':'sensor.swv_schedule_')+(this.config.ieee??'').replaceAll(':','').toLowerCase()];
     const available=bundled||Boolean(hass.services?.swv_schedule_cache?.send);
@@ -314,7 +336,7 @@ class SwvSchedule extends SingleOutletSchedule {
       if(busy()){outletSelect.value=String(this.ep);return;}
       this.ep=Number(outletSelect.value);this.selected=null;this.render();
     };
-    outletLabel.append(outletSelect);tabs.append(outletLabel);
+    if(c.outlets===2){outletLabel.append(outletSelect);tabs.append(outletLabel);}
     style.textContent+='ha-card{--mint:#79e4ce;background:#192626;color:#e9f4f2;border:1px solid #344747;border-radius:16px;color-scheme:dark}button,select,input{background:#213332;color:#e9f4f2;border-color:#49615e}button[aria-pressed=true],button.primary{background:var(--mint);color:#102521}.timeline{display:grid;gap:3px}.day{display:grid;grid-template-columns:4em 1fr;align-items:center;width:100%;text-align:left}.track{position:relative;display:block;height:14px;background:repeating-linear-gradient(90deg,#314644 0,#314644 calc(25% - 1px),#54716c 25%);border-radius:4px}.mark{position:absolute;height:100%;min-width:3px;border-radius:3px}.axis{display:flex;justify-content:space-between;margin-left:5em;font-size:.75em}.row{display:flex;flex-wrap:wrap;align-items:center;gap:5px;border-bottom:1px solid #344747;padding:6px 0}.outlet-picker{display:inline-flex;align-items:center;gap:10px;font-weight:600}.outlet-picker select{min-width:8em}.plan-info{display:flex;flex:1 1 15em;flex-wrap:wrap;align-items:baseline;gap:4px 10px;min-width:0;overflow-wrap:anywhere}.plan-info strong{font-variant-numeric:tabular-nums}.plan-info small{color:#b6c9c7}.plan-actions{display:flex;gap:4px;margin-left:auto}.row{padding:10px 0}.plan-toolbar{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}.plan-toolbar h3{margin:0}.nav{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}';
     style.textContent+=`
       :host{container-type:inline-size;min-width:0}
@@ -351,7 +373,7 @@ class SwvSchedule extends SingleOutletSchedule {
     this.updateList=()=>{
       const monday=+now-((now.getUTCDay()+6)%7)*dayMs+this.week*7*dayMs;
       warning.hidden=this.available;
-      warning.textContent='Install the supplied SWV-ZF2 ZHA script and restart Home Assistant to save plans.';
+      warning.textContent='Enable schedule caching for this valve and restart Home Assistant. See the installation guide.';
       calendar.replaceChildren();toolbar.replaceChildren();footer.replaceChildren();list.replaceChildren();
       const nav=node('div');nav.className='nav';
       nav.append(node('h3','Weekly watering'),button('‹',()=>{this.week--;this.updateList();}),
@@ -412,6 +434,7 @@ class SwvSchedule extends SingleOutletSchedule {
         this.pending=true;card.inert=true;let count=0;
         try{for(const [key,p] of entries){
           const [endpoint,slot]=key.split(':').map(Number), data={ieee:c.ieee,endpoint,slot};
+          validateTarget(this.profile,endpoint,p);
           if(p){data.payload=encode({...p,slot});data.name=p.name??'';}
           await this.h.callService(this.sendDomain,'send',data);this.staged.delete(key);this.drafts.delete(key);count++;
         }status.textContent='Sent · awaiting device report';}
@@ -435,7 +458,7 @@ class SwvSchedule extends SingleOutletSchedule {
     const add=(name,label,input)=>{
       const wrap=node('label',label);input.name=name;input.value=String(values[name]);inputs[name]=input;wrap.append(input);fields.append(wrap);
     };
-    const choice=(name,label,names)=>{const s=node('select');names.forEach((v,i)=>s.add(new Option(v,String(i))));add(name,label,s);};
+    const choice=(name,label,names)=>{const s=node('select');names.forEach((v,i)=>{if(name!=='mode'||i!==1||this.profile.volume)s.add(new Option(v,String(i)));});add(name,label,s);if(name==='mode')s.required=true;};
     const planName=node('input');planName.maxLength=30;values.name=values.name??'';add('name','Plan name',planName);
     choice('enabled','Plan status',['Disabled','Enabled']);
     const dateInput=node('input');dateInput.type='date';dateInput.required=true;add('date',fieldNames.date,dateInput);
@@ -466,6 +489,7 @@ class SwvSchedule extends SingleOutletSchedule {
     const submit=()=>{
       const plan=snapshot();
       try{
+        validateTarget(this.profile,this.ep,plan);
         encode(plan);
         if(+plan.enabled){
           const base=Math.max(Date.parse(plan.date),Date.parse(today));

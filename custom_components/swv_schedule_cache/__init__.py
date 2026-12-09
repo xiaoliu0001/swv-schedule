@@ -28,6 +28,20 @@ SCHEMA = vol.Schema({
 })
 
 
+# (outlet count, supports volume schedules)
+PROFILES = {
+    **dict.fromkeys(("SWV-ZF2", "SWV-ZF2E", "SWV-ZF2U"), (2, True)),
+    **dict.fromkeys(("SWV-ZFE", "SWV-ZFU"), (1, True)),
+    **dict.fromkeys(("SWV-ZNE", "SWV-ZNU"), (1, False)),
+}
+
+
+def valve_profile(device):
+    if device and (device.manufacturer or "").strip().upper() == "SONOFF":
+        return PROFILES.get((device.model or "").strip().upper())
+    return None
+
+
 class ScheduleCache:
     def __init__(self, hass, store, devices):
         self.hass = hass
@@ -52,9 +66,9 @@ class ScheduleCache:
         self.store.async_delay_save(lambda: self.devices, 1)
 
     def handle_message(self, device, profile, cluster, src_ep, dst_ep, data):
-        if (profile != 0x0104 or cluster != 0xFC11 or src_ep not in (1, 2)
-                or (device.manufacturer or "").upper() != "SONOFF"
-                or (device.model or "").upper() != "SWV-ZF2"):
+        caps = valve_profile(device)
+        if (profile != 0x0104 or cluster != 0xFC11 or not caps
+                or not 1 <= src_ep <= caps[0]):
             return
         # Only server-to-client cluster-specific ZCL frames.
         if not data or data[0] & 0x0B != 0x09:
@@ -86,7 +100,7 @@ class ScheduleCache:
             controller.add_listener(self)
             registry = er.async_get(self.hass)
             for device in dr.async_get(self.hass).devices.values():
-                if (device.model or "").upper() != "SWV-ZF2":
+                if not valve_profile(device):
                     continue
                 for domain, ieee in device.identifiers:
                     if domain != "zha":
@@ -105,10 +119,14 @@ class ScheduleCache:
         d = call.data
         ieee, ep, slot = d["ieee"], d["endpoint"], d["slot"]
         device = dr.async_get(self.hass).async_get_device(identifiers={("zha", ieee)})
-        if (not device or (device.manufacturer or "").upper() != "SONOFF"
-                or not (device.model or "").upper().startswith("SWV")):
+        caps = valve_profile(device)
+        if not caps:
             raise ValueError("Unknown ZHA water valve")
         payload = d.get("payload")
+        if not 1 <= ep <= caps[0]:
+            raise ValueError("Unsupported valve endpoint")
+        if payload is not None and payload[8] not in ((0, 1, 2) if caps[1] else (0, 2)):
+            raise ValueError("Unsupported irrigation mode for this valve")
         if payload is not None and payload[0] != slot:
             raise ValueError("Schedule slot mismatch")
         key = f"{ep}:{slot}"

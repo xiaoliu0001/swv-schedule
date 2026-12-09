@@ -1,6 +1,16 @@
 # SWV Schedule
 [English](README.md) · [简体中文](README.zh-CN.md)
 
+## Supported devices
+
+| SONOFF model | Outlets | Schedule modes |
+|---|---|---|
+| SWV-ZF2, SWV-ZF2E, SWV-ZF2U | 1 and 2 | Duration, volume, intermittent |
+| SWV-ZFE, SWV-ZFU | 1 only | Duration, volume, intermittent |
+| SWV-ZNE, SWV-ZNU | 1 only | Duration, intermittent |
+
+Single-outlet valves use EP1 automatically. Models without a flow meter have no volume, unit or volume failsafe setting.
+
 [![Open in Home Assistant](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=xiaoliu0001&repository=swv-schedule&category=plugin)
 
 Edit recurring irrigation plans on SONOFF water valves through Home Assistant ZHA. Use one card per valve. The valve executes the schedule locally.
@@ -38,7 +48,11 @@ For a wider desktop layout, edit the dashboard section and set **Appearance → 
 | **Choose a view** with only **Map** available | Select **Cancel**, open the dashboard and click its pencil. |
 | A top-right **＋** menu showing **Add device / Create automation** | Close the menu, click the pencil and use **＋** inside the section. |
 
-### 4. Install the ZF2 valve script
+### 4. Enable schedule caching
+
+For all seven models, copy [swv_schedule_cache](custom_components/swv_schedule_cache) to `/config/custom_components/`, add `swv_schedule_cache:` at the top level of `configuration.yaml`, and restart HA. The device handler must also expose schedule commands. See the troubleshooting section below if they are missing.
+
+**If you have the bundled ZF2 caching script**, you can use the following setup instead.
 
 Use the ZHA script supplied with your ZF2 valve that supports schedule caching. Place this single file in your configured ZHA custom quirks directory. If it replaces another script for this valve, back up the old file outside that directory first. Keep only one matching device handler. Restart HA and refresh your dashboard. This script stores incoming reports and successful submissions while the card is closed.
 
@@ -61,7 +75,7 @@ Choose **Outlet 1** or **Outlet 2** from the **Water outlet** dropdown. **All pl
 
 **The card opens, but sending a plan reports a missing command.** Check the selected outlet and the valve model in ZHA. HACS installs the dashboard card. Sending plans also requires ZHA support for the valve's schedule commands. Keep your current device handler if sending already works.
 
-For **SWV-ZF2E, SWV-ZF2U, SWV-ZN2E and SWV-ZN2U**, this repository includes an optional [schedule-only device handler](quirks/swv_schedule.py). Check the full model name before installing it. Switching handlers can change which controls appear in HA. Back up your existing custom handler first and use only one matching handler per valve. Copy the file into your ZHA custom quirks directory. If you use the directory below, merge this setting into the existing ZHA section of your HA configuration, restart HA and check the device page.
+For the supported models above and the previously registered SWV-ZN2E and SWV-ZN2U, this repository includes an optional [schedule-only device handler](quirks/swv_schedule.py). Check the full model name before installing it. Switching handlers can change which controls appear in HA. Back up your existing custom handler first and use only one matching handler per valve. Copy the file into your ZHA custom quirks directory. If you use the directory below, merge this setting into the existing ZHA section of your HA configuration, restart HA and check the device page.
 
 ```yaml
 zha:
