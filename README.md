@@ -21,9 +21,13 @@ Edit recurring irrigation plans on SONOFF water valves through Home Assistant ZH
 
 ## First-time setup
 
-If **SWV Schedule** already appears under **Downloaded** in HACS, start at step 2. For later use, open your valve dashboard from the sidebar.
+Use one ZHA device handler for the valve and one copy of `swv-schedule.js`. No separate Python cache integration is required. If the card is already installed, skip to step 2.
 
-### 1. Download the card
+### 1. Install the card
+
+**SONOFF Device Hub** — When this version is in the [Hub catalog](https://github.com/viys/HAmarketplace), select your ZHA valve. If needed, install its compatible handler under **Device Enhancements** and restart HA as prompted. Select **Dashboard Cards → SWV Watering Schedule → Install**. Follow any resource registration prompt, refresh the browser and continue at step 2. Avoid registering the card twice.
+
+**HACS or Marketplace**
 
 Confirm the valve is paired through ZHA under **Settings → Devices & services → Devices**. Click **Open in Home Assistant** above. Use the pencil beside **Your instance URL** to enter the address you normally use for HA, including the scheme and port and omitting page paths such as `/config/...`. Click **Open link**, confirm the download in HA and refresh the browser with **Ctrl + F5**.
 
@@ -48,38 +52,28 @@ For a wider desktop layout, edit the dashboard section and set **Appearance → 
 | **Choose a view** with only **Map** available | Select **Cancel**, open the dashboard and click its pencil. |
 | A top-right **＋** menu showing **Add device / Create automation** | Close the menu, click the pencil and use **＋** inside the section. |
 
-### 4. Enable schedule caching
+### 4. Check the plan history
 
-For all seven models, copy [swv_schedule_cache](custom_components/swv_schedule_cache) to `/config/custom_components/`, add `swv_schedule_cache:` at the top level of `configuration.yaml`, and restart HA. The device handler must also expose schedule commands. See the troubleshooting section below if they are missing.
+- **HA history** — A valve handler with built-in schedule storage keeps plans and names in HA, including reports received with the card closed. Existing installations using `swv_schedule_cache` remain supported.
+- **Local history** — With only the valve's schedule commands available, the card uses `zha.issue_zigbee_cluster_command` directly. It remembers successful submissions and names in this browser for the current HA user and valve. Compatible `zha_event` reports update the card while it is open. Other browsers, changes made while the card is closed, and plans created before setup may be missing. Clearing site data removes local history. If storage is blocked, records last only in memory.
 
-**If you have the bundled ZF2 caching script**, you can use the following setup instead.
-
-Use the ZHA script supplied with your ZF2 valve that supports schedule caching. Place this single file in your configured ZHA custom quirks directory. If it replaces another script for this valve, back up the old file outside that directory first. Keep only one matching device handler. Restart HA and refresh your dashboard. This script stores incoming reports and successful submissions while the card is closed.
-
-For a first custom quirk installation, create `/config/zha_quirks/` and add `custom_quirks_path: /config/zha_quirks` under `zha:` in your HA configuration. Install the card using the button above. If upgrading from the separate cache integration, update the script and card first. The new script imports its saved records on first startup. After verifying the upgrade, you can remove the old `swv_schedule_cache:` configuration entry.
+The card cannot request a complete list from the valve. Check the outlet and slot before confirming a change. Overlap checks only cover known plans.
 
 Choose **Outlet 1** or **Outlet 2** from the **Water outlet** dropdown. **All plans** lists known plans for that outlet in start-time order. Click a day on the weekly timeline to filter the list. Mint shows duration, purple marks a volume start, and amber shows an intermittent watering window. The preview uses the base duration when the monthly factor is unknown. An unknown slot may already contain a plan on the valve.
 
 ### 5. Schedule watering on the ZF2
 
-1. Choose **New plan**, or **Edit** on a slot you know you can replace. Plan names are stored in HA.
+1. Choose **New plan**, or **Edit** on a slot you know you can replace. Names are kept with the plan history.
 2. For ten minutes at 07:00 on Monday, Wednesday and Friday, set the effective date and start time, choose **Weekdays**, tick those days, select **Duration** and enter 10 minutes.
 3. Select **Apply to draft** and review the weekly preview. You can edit, copy, delete or discard changes before sending.
-4. Select **Save changes**, check the outlets and slots, and confirm. Plans are sent sequentially. If a request fails, successful submissions remain cached and the remaining edits stay in the draft.
+4. Select **Save changes**, check the outlets and slots, and confirm. Plans are sent sequentially. If a request fails, successful submissions are kept and remaining edits stay in the draft.
 
-**Sent · unconfirmed** means the HA service call returned. **Device report** identifies data received from the valve. With the cache integration running, reports are collected with the card closed and stored records survive HA restarts. Drafts last for the current card session.
+**Sent · unconfirmed** means the HA service call returned. **Device report** identifies data received from the valve. Drafts last for the current card session.
 
 ## Help with setup
 
 **My valve is missing from the device list.** Open **Settings → Devices & services → Devices** and check that ZHA shows your SONOFF SWV valve. Return to the card editor and select **Refresh** if the list is empty.
 
-**The card opens, but sending a plan reports a missing command.** Check the selected outlet and the valve model in ZHA. HACS installs the dashboard card. Sending plans also requires ZHA support for the valve's schedule commands. Keep your current device handler if sending already works.
-
-For the supported models above and the previously registered SWV-ZN2E and SWV-ZN2U, this repository includes an optional [schedule-only device handler](quirks/swv_schedule.py). Check the full model name before installing it. Switching handlers can change which controls appear in HA. Back up your existing custom handler first and use only one matching handler per valve. Copy the file into your ZHA custom quirks directory. If you use the directory below, merge this setting into the existing ZHA section of your HA configuration, restart HA and check the device page.
-
-```yaml
-zha:
-  custom_quirks_path: /config/custom_zha_quirks
-```
+**The card opens, but saving reports a missing command.** Verify that the valve's ZHA handler defines the private input cluster `0xFC11` on each supported outlet with commands `0x06` (28-byte `payload`) and `0x07` (one-byte `index`). A handler exposing only water use or alarm sensors cannot send schedules. Update the matching device handler and restart HA. Keep only one matching handler per valve.
 
 **I want to install the card manually.** Save [swv-schedule.js](swv-schedule.js) in `/config/www/`. Add `/local/swv-schedule.js` to the dashboard resources as a JavaScript module, refresh your browser and continue with step 2.

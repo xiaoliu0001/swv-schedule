@@ -159,19 +159,33 @@ class SingleOutletSchedule extends HTMLElement {
   }
   set hass(h) { this.h=h; if (!this.shadowRoot && this.config) this.render(); this.listen(); }
   connectedCallback(){this.listen();}
-  disconnectedCallback(){this.subId=(this.subId??0)+1;this.subscribed=false;this.unsub?.();this.unsub=null;}
+  disconnectedCallback(){this.stopListening();}
+  stopListening(){
+    if(!this.subscribed)return;
+    this.subId=(this.subId??0)+1;this.subscribed=false;this.unsub?.();this.unsub=null;
+  }
+  onScheduleEvent(key,plan){
+    if(plan)this.reports.set(key,plan);
+    else this.reports.delete(key);
+    this.refreshReport?.();
+  }
   async listen(){
     if(!this.isConnected||!this.h||!this.config?.ieee||this.subscribed)return;
     const id=this.subId??0;this.subscribed=true;
     try{
       const stop=await this.h.connection.subscribeEvents(({data:d})=>{
-        if(id!==(this.subId??0)||String(d.device_ieee).toLowerCase()!==this.config.ieee?.toLowerCase()||!(this.config.outlets===2?[1,2]:[this.ep]).includes(d.endpoint_id)||d.cluster_id!==0xfc11)return;
+        if(id!==(this.subId??0)||!d||String(d.device_ieee).toLowerCase()!==this.config.ieee?.toLowerCase()||
+           !(this.config.outlets===2?[1,2]:[this.ep]).includes(d.endpoint_id)||d.cluster_id!==0xfc11)return;
+        // A malformed event must not erase a previously valid slot.
+        let slot,plan=null,payload=null;
         try{
-          if(d.command==='swv_schedule_report'){const p=decode(d.args.payload);this.reports.set(reportKey(d.endpoint_id,p.slot),p);}
-          else if(d.command==='swv_schedule_removed')this.reports.delete(reportKey(d.endpoint_id,d.args.index));
-          else return;
-          this.refreshReport?.();
-        }catch{if(d.command==='swv_schedule_report'){this.reports.delete(reportKey(d.endpoint_id,d.args?.payload?.[0]));this.refreshReport?.();}}
+          if(d.command==='swv_schedule_report'){
+            payload=d.args.payload;plan=decode(payload);slot=plan.slot;
+          }else if(d.command==='swv_schedule_removed'){
+            slot=integer(d.args.index,0,5,'Slot');
+          }else return;
+        }catch{return;}
+        this.onScheduleEvent(reportKey(d.endpoint_id,slot),plan,payload);
       },'zha_event');
       if(id!==(this.subId??0))stop();else this.unsub=stop;
     }catch{if(id===(this.subId??0))this.subscribed=false;}
@@ -243,10 +257,38 @@ class SingleOutletSchedule extends HTMLElement {
     f.onsubmit=ev=>{ev.preventDefault();send(false);}; f.querySelector('button:last-of-type').onclick=()=>send(true);
   }
 }
+// Without a server cache we only know commands sent here and events observed
+// while connected. Keep at most six records per outlet, isolated by HA user.
+class BrowserSchedules {
+  constructor(ieee,user,outlets){
+    this.prefix='swv-schedule:v1:'+user+':'+ieee.toLowerCase()+':';
+    this.attributes={slots:{}};
+    for(let ep=1;ep<=outlets;ep++)for(let slot=0;slot<6;slot++){
+      const key=reportKey(ep,slot);
+      try{
+        const row=JSON.parse(window.localStorage.getItem(this.prefix+key));
+        if(!row||!['reported','sent'].includes(row.latest))continue;
+        const payload=row[row.latest].payload;
+        if(payload!==null&&decode(payload).slot!==slot)continue;
+        this.attributes.slots[key]=row;
+      }catch{} // Private browsing or a damaged record must not block editing.
+    }
+  }
+  record(key,source,payload,name){
+    const row={name:payload===null?'':name??this.attributes.slots[key]?.name??'',
+      latest:source,[source]:{payload}};
+    this.attributes.slots[key]=row;
+    try{window.localStorage.setItem(this.prefix+key,JSON.stringify(row));}
+    catch{this.memoryOnly=true;}
+  }
+}
+
 class SwvSchedule extends SingleOutletSchedule {
   getGridOptions() { return {columns:'full',rows:'auto'}; }
 
   setConfig(config) {
+    this.stopListening();
+    this.local=null;
     const profile=valveProfile(config.model);
     this.profile=profile??{outlets:config.outlets,volume:true};
     this.modern=Boolean(profile)||(!config.model && config.outlets===2);
@@ -264,26 +306,68 @@ class SwvSchedule extends SingleOutletSchedule {
       if(device){this.h=hass;this.setConfig({...this.config,model:device.model});return;}
     }
     if(!this.modern){super.hass=hass;return;}
+    if(this.h?.connection!==hass.connection)this.stopListening();
     this.h=hass;
     if(!this.config)return;
     const suffix=(this.config.ieee??'').replaceAll(':','').toLowerCase();
-    const bundled=Boolean(hass.services?.swv_valve_schedule?.send) &&
-      (Boolean(hass.states?.['sensor.swv_valve_schedule_'+suffix]) ||
-       (!hass.services?.swv_schedule_cache?.send && (!this.config.model || this.config.model.trim().toUpperCase()==='SWV-ZF2')));
-    this.sendDomain=bundled?'swv_valve_schedule':'swv_schedule_cache';
-    const state=hass.states?.[(bundled?'sensor.swv_valve_schedule_':'sensor.swv_schedule_')+(this.config.ieee??'').replaceAll(':','').toLowerCase()];
-    const available=bundled||Boolean(hass.services?.swv_schedule_cache?.send);
-    const changed=this.cacheState!==state || this.available!==available;
-    this.cacheState=state; this.available=available;
+    const builtIn=hass.states?.['sensor.swv_valve_schedule_'+suffix];
+    const legacy=hass.states?.['sensor.swv_schedule_'+suffix];
+    const supportsBuiltIn=!this.config.model||this.config.model.trim().toUpperCase()==='SWV-ZF2';
+    // During HA startup a valve's sensor can precede service registration.
+    // Keep its history visible and wait for the matching service before writing.
+    let domain=null;
+    if(builtIn)domain='swv_valve_schedule';
+    else if(hass.services?.swv_schedule_cache?.send)domain='swv_schedule_cache';
+    else if(supportsBuiltIn&&hass.services?.swv_valve_schedule?.send)domain='swv_valve_schedule';
+    else if(legacy)domain='swv_schedule_cache';
+    const user=hass.user?.id??'';
+    if(!domain&&suffix&&(!this.local||this.localUser!==user)){
+      this.localUser=user;
+      this.local=new BrowserSchedules(this.config.ieee,user,this.profile.outlets);
+    }
+    const state=domain==='swv_valve_schedule'?builtIn:domain?legacy:this.local;
+    const available=domain?Boolean(hass.services?.[domain]?.send):Boolean(hass.services?.zha?.issue_zigbee_cluster_command);
+    // Monthly factors change independently of the plan sensor.
+    const factors=Object.values(state?.attributes?.months??{}).map(id=>hass.states?.[id]?.state);
+    const changed=this.cacheState!==state || this.available!==available || this.sendDomain!==domain ||
+      factors.some((v,i)=>v!==this.monthlyFactors?.[i]);
+    this.monthlyFactors=factors;
+    this.sendDomain=domain; this.cacheState=state; this.available=available;
+    if(domain)this.stopListening();else this.listen();
     if(!this.shadowRoot)this.render();
-    else if(changed)this.updateList?.();
+    else if(changed){this.updateList?.();this.refreshSeason?.();}
   }
-  listen(){if(!this.modern)return super.listen();}
+  listen(){
+    if(!this.modern||(!this.sendDomain&&this.local))return super.listen();
+  }
+  onScheduleEvent(key,plan,payload){
+    if(!this.modern)return super.onScheduleEvent(key,plan,payload);
+    if(this.sendDomain||!this.local)return;
+    this.local.record(key,'reported',payload);
+    this.updateList?.();
+  }
+  async sendPlan(endpoint,slot,p){
+    const ieee=this.config.ieee;
+    validateTarget(this.profile,endpoint,p);
+    const msg=command(ieee,endpoint,{...p,slot},!p);
+    if(this.sendDomain){
+      const data={ieee,endpoint,slot};
+      if(p){data.payload=msg.params.payload;data.name=p.name??'';}
+      return this.h.callService(this.sendDomain,'send',data);
+    }
+    const local=this.local, key=reportKey(endpoint,slot), before=local.attributes.slots[key];
+    await this.h.callService('zha','issue_zigbee_cluster_command',msg);
+    // A device report can arrive before the service returns. Keep that report.
+    const current=local.attributes.slots[key];
+    if(current===before)local.record(key,'sent',msg.params.payload??null,p?.name);
+    else if(p&&current.reported?.payload?.every((v,i)=>v===msg.params.payload[i]))
+      local.record(key,'reported',current.reported.payload,p.name);
+  }
   render() {
     if(!this.modern){super.render();return;}
     if(!this.h||!this.config)return;
     const root=this.shadowRoot??this.attachShadow({mode:'open'}), c=this.config;
-    root.replaceChildren(); this.updateList=null;
+    root.replaceChildren(); this.updateList=null; this.refreshSeason=null;
     if(!c.ieee){root.textContent='Select a water valve in the card editor.';return;}
     const node=(tag,text)=>{const x=document.createElement(tag);if(text!=null)x.textContent=text;return x;};
     const style=node('style',':host{display:block}ha-card{display:block;padding:16px}h2{margin:0 0 8px}.tabs,.actions,.week{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}.slots{display:grid;gap:5px}.slots button{text-align:start}button,select,input{font:inherit;color:var(--primary-text-color);background:var(--card-background-color);border:1px solid var(--divider-color,#999);border-radius:6px;padding:7px}button{cursor:pointer}button:disabled{opacity:.6}.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px}.fields label{display:grid;gap:4px}[hidden]{display:none!important}output{display:block;margin-top:8px}');
@@ -296,12 +380,18 @@ class SwvSchedule extends SingleOutletSchedule {
     const modeNames=['Duration','Volume','Intermittent'];
     const button=(label,action)=>{const b=node('button',label);b.type='button';b.onclick=action;return b;};
     const record=(slot,ep=this.ep)=>this.cacheState?.attributes?.slots?.[reportKey(ep,slot)];
+    const decoded=new WeakMap();
     const effective=(slot,ep=this.ep)=>{
       const key=reportKey(ep,slot);
       if(this.staged.has(key))return this.staged.get(key);
       const row=record(slot,ep),payload=row?.[row.latest]?.payload;
-      if(!payload)return null;
-      try{return {...decode(payload),name:row.name??''};}catch{return null;}
+      if(!Array.isArray(payload))return null;
+      // The weekly preview and overlap checks share the same immutable report.
+      if(!decoded.has(payload)){
+        try{decoded.set(payload,decode(payload));}catch{decoded.set(payload,null);}
+      }
+      const plan=decoded.get(payload);
+      return plan?{...plan,name:row.name??''}:null;
     };
     const today=new Intl.DateTimeFormat('sv-SE',{timeZone:this.h.config.time_zone}).format(new Date());
     const dayMs=86400000,now=new Date(today+'T00:00:00Z');
@@ -372,8 +462,11 @@ class SwvSchedule extends SingleOutletSchedule {
     };
     this.updateList=()=>{
       const monday=+now-((now.getUTCDay()+6)%7)*dayMs+this.week*7*dayMs;
-      warning.hidden=this.available;
-      warning.textContent='Enable schedule caching for this valve and restart Home Assistant. See the installation guide.';
+      warning.hidden=Boolean(this.sendDomain&&this.available);
+      warning.textContent=this.sendDomain?'Waiting for the HA schedule service.':
+        !this.available?'ZHA schedule commands are unavailable. Check the valve device handler.':
+        this.local?.memoryOnly?'Browser storage unavailable. Plans are remembered only while this card is open.':
+        'Local history on this browser. Unknown slots may contain plans.';
       calendar.replaceChildren();toolbar.replaceChildren();footer.replaceChildren();list.replaceChildren();
       const nav=node('div');nav.className='nav';
       nav.append(node('h3','Weekly watering'),button('‹',()=>{this.week--;this.updateList();}),
@@ -420,7 +513,14 @@ class SwvSchedule extends SingleOutletSchedule {
         actions.append(button('Edit',()=>jump(i)));
         if(p&&!removing){
           const copy=button('Copy',()=>{const target=allocate();if(target!==undefined)jump(target,p);});copy.disabled=allocate()===undefined;
-          actions.append(copy,button('Delete',()=>{if(busy())return;const key=reportKey(this.ep,i);this.staged.set(key,null);this.drafts.delete(key);this.selected=null;this.render();}));
+          actions.append(copy,button('Delete',()=>{
+            if(busy())return;
+            const key=reportKey(this.ep,i);
+            // Discard a new, unsent draft without deleting an unknown device slot.
+            if(staged&&!entry?.[entry.latest]?.payload)this.staged.delete(key);
+            else this.staged.set(key,null);
+            this.drafts.delete(key);this.selected=null;this.render();
+          }));
         }
         row.append(info,actions);list.append(row);
       }
@@ -428,17 +528,22 @@ class SwvSchedule extends SingleOutletSchedule {
       const discard=button('Discard changes',()=>{this.staged.clear();this.drafts.clear();this.selected=null;this.render();});
       const commit=button('Save changes',async()=>{
         if(busy()||!this.available||this.selected!=null)return;
-        const entries=[...this.staged];
+        const staged=this.staged, entries=[...staged], domain=this.sendDomain, local=this.local;
         const targets=entries.map(([k])=>{const [ep,i]=k.split(':');return 'EP '+ep+' / '+'Slot '+(+i+1);}).join(', ');
         if(!window.confirm('Replace or remove these valve slots? Unknown slots may contain plans. '+targets))return;
         this.pending=true;card.inert=true;let count=0;
-        try{for(const [key,p] of entries){
-          const [endpoint,slot]=key.split(':').map(Number), data={ieee:c.ieee,endpoint,slot};
-          validateTarget(this.profile,endpoint,p);
-          if(p){data.payload=encode({...p,slot});data.name=p.name??'';}
-          await this.h.callService(this.sendDomain,'send',data);this.staged.delete(key);this.drafts.delete(key);count++;
-        }status.textContent='Sent · awaiting device report';}
-        catch(err){status.textContent=count+'/'+entries.length+' · '+err.message;}
+        try{
+          for(const [key,p] of entries){
+            if(staged!==this.staged||domain!==this.sendDomain||local!==this.local||!this.available)
+              throw Error('Valve or schedule service changed. Review remaining changes.');
+            const [endpoint,slot]=key.split(':').map(Number);
+            await this.sendPlan(endpoint,slot,p);
+            staged.delete(key);
+            if(staged===this.staged)this.drafts.delete(key);
+            count++;
+          }
+          status.textContent=domain?'Sent · awaiting device report':'Sent · unconfirmed';
+        }catch(err){status.textContent=count+'/'+entries.length+' · '+err.message;}
         finally{this.pending=false;card.inert=false;this.updateList();}
       });commit.className='primary';commit.disabled=!this.available||!this.staged.size||this.selected!=null||busy();
       discard.disabled=!this.staged.size;const controls=node('div');controls.className='save-actions';controls.append(discard,commit);footer.append(node('small','Pending changes: '+this.staged.size),controls);
@@ -476,8 +581,11 @@ class SwvSchedule extends SingleOutletSchedule {
     }
     const snapshot=()=>({...Object.fromEntries(Object.entries(inputs).map(([k,x])=>[k,x.value])),slot,mask:boxes.reduce((m,x,i)=>m|(x.checked?1<<i:0),0)});
     const season=node('small');fields.after(season);
-    const refreshFields=()=>{
+    this.refreshSeason=()=>{
       const f=factor(Date.parse(inputs.date.value));season.textContent=f==null?'Monthly factor unknown · preview uses base duration':'Monthly factor '+Math.round(f*100)+'%';
+    };
+    const refreshFields=()=>{
+      this.refreshSeason();
       const m=+inputs.mode.value;
       for(const [k,visible] of Object.entries({days:+inputs.repeat.value===2,total:m!==1,on:m===2,off:m===2,unit:m===1,amount:m===1,limit:m===1})){
         inputs[k].disabled=!visible;inputs[k].parentElement.hidden=!visible;
