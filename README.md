@@ -48,6 +48,7 @@ For a wider desktop layout, edit the dashboard section and set **Appearance → 
 
 | If you see | Where to go |
 |---|---|
+| **No water valve selected** | The two plans in the picker are examples. Click the dashboard pencil, edit the card, choose a valve under **Device**, then click **Save → Done**. |
 | **Favorite entities** listing switches or child lock | Close the dialog and open the dashboard from step 2. |
 | **Choose a view** with only **Map** available | Select **Cancel**, open the dashboard and click its pencil. |
 | A top-right **＋** menu showing **Add device / Create automation** | Close the menu, click the pencil and use **＋** inside the section. |

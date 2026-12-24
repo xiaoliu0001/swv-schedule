@@ -287,3 +287,68 @@ test('volume and intermittent editor modes survive reload, including units and r
     else assert.deepEqual(['total','on','off'].map(k=>+field(card,k).value),[10,3,4]);
   }
 });
+
+test('picker preview shows a read-only sample week until a valve is selected',()=>{
+  const registration=window.customCards.find(c=>c.type==='swv-schedule');
+  assert.equal(registration.preview,true);
+  const Card=registry.get('swv-schedule');
+  const stub=Card.getStubConfig();
+  assert.equal(stub.ieee,undefined);
+  const card=new Card();
+  const {hass,calls}=setup();
+  let subscriptions=0;
+  hass.connection={subscribeEvents:async()=>{subscriptions++;return ()=>{};}};
+  hass.services.swv_schedule_cache={send:{}};
+  hass.devices={valve:{manufacturer:'SONOFF',model:'SWV-ZFE',identifiers:[['zha',ieee]]}};
+  // HA supplies hass before attaching the element to the picker shadow root.
+  card.setConfig(stub);card.hass=hass;
+  card.getRootNode=()=>({host:{localName:'hui-card-picker'}});
+  card.isConnected=true;card.connectedCallback();
+  const checkPreview=()=>{
+    assert.ok(button(card,'Weekly watering'));
+    assert.ok(all(card).some(e=>e.textContent?.includes('Preview only')));
+    assert.equal(all(card).filter(e=>e.className==='day').length,7);
+    assert.ok(all(card).some(e=>e.className==='mark'));
+    assert.ok(!all(card).some(e=>e.onclick||e.onchange));
+    assert.equal(card.staged.size,0);
+    assert.equal(card.local,null);
+    assert.equal(card.available,false);
+  };
+  checkPreview();
+  card.setConfig({...stub,ieee,model:'SWV-ZFE'});
+  assert.ok(button(card,'New plan'));
+  assert.ok(!all(card).some(e=>e.className==='mark'));
+  assert.equal(card.available,true);
+  card.setConfig(stub);card.hass=hass;
+  checkPreview();
+  card.disconnectedCallback();
+  card.getRootNode=()=>({host:{localName:'hui-view'}});
+  card.connectedCallback();
+  assert.ok(button(card,'No water valve selected'));
+  assert.ok(!all(card).some(e=>e.className==='mark'));
+  assert.equal(subscriptions,0);
+  assert.deepEqual(calls,[]);
+});
+
+test('an unbound dashboard explains setup without showing sample plans or selecting a valve',()=>{
+  const {create,hass,calls}=setup();
+  hass.language='zh-Hans';
+  hass.devices={valve:{manufacturer:'SONOFF',model:'SWV-ZF2',identifiers:[['zha',ieee]]}};
+  const card=create({ieee:undefined,model:undefined});
+  card.preview=true; // Dashboard edit mode is not the card picker.
+  card.connectedCallback();
+  assert.ok(button(card,'尚未选择水阀设备'));
+  assert.ok(all(card).some(e=>e.textContent?.includes('Device')&&e.textContent.includes('保存')));
+  assert.ok(!all(card).some(e=>e.className==='row'||e.className==='day'||e.onclick||e.onchange));
+  assert.equal(card.config.ieee,undefined);
+  assert.equal(card.available,false);
+  assert.equal(card.local,null);
+  card.setConfig({ieee,model:'SWV-ZF2'});
+  assert.ok(button(card,'New plan'));
+  assert.equal(button(card,'尚未选择水阀设备'),undefined);
+  card.setConfig({ieee:'',model:'SWV-ZF2'});
+  assert.ok(button(card,'尚未选择水阀设备'));
+  assert.equal(button(card,'New plan'),undefined);
+  assert.equal(card.local,null);
+  assert.deepEqual(calls,[]);
+});

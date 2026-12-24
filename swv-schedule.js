@@ -286,12 +286,18 @@ class BrowserSchedules {
 class SwvSchedule extends SingleOutletSchedule {
   getGridOptions() { return {columns:'full',rows:'auto'}; }
 
+  connectedCallback(){
+    super.connectedCallback();
+    // HA can set hass before insertion. Only after attachment is the picker host known.
+    if(this.config&&!this.config.ieee&&this.h)this.render();
+  }
+
   setConfig(config) {
     this.stopListening();
     this.local=null;
     const profile=valveProfile(config.model);
     this.profile=profile??{outlets:config.outlets,volume:true};
-    this.modern=Boolean(profile)||(!config.model && config.outlets===2);
+    this.modern=!config.ieee||Boolean(profile)||(!config.model && config.outlets===2);
     if(profile)config={...config,outlets:profile.outlets,endpoint:profile.outlets===1?1:config.endpoint};
     if(!this.modern){super.setConfig(config);return;}
     if (config.ieee && !addr.test(config.ieee))
@@ -309,7 +315,13 @@ class SwvSchedule extends SingleOutletSchedule {
     if(this.h?.connection!==hass.connection)this.stopListening();
     this.h=hass;
     if(!this.config)return;
-    const suffix=(this.config.ieee??'').replaceAll(':','').toLowerCase();
+    // The picker has no target. Never attach it to a service or a valve's history.
+    if(!this.config.ieee){
+      this.sendDomain=null;this.available=false;
+      if(!this.shadowRoot)this.render();
+      return;
+    }
+    const suffix=this.config.ieee.replaceAll(':','').toLowerCase();
     const builtIn=hass.states?.['sensor.swv_valve_schedule_'+suffix];
     const legacy=hass.states?.['sensor.swv_schedule_'+suffix];
     const supportsBuiltIn=!this.config.model||this.config.model.trim().toUpperCase()==='SWV-ZF2';
@@ -368,8 +380,31 @@ class SwvSchedule extends SingleOutletSchedule {
     if(!this.h||!this.config)return;
     const root=this.shadowRoot??this.attachShadow({mode:'open'}), c=this.config;
     root.replaceChildren(); this.updateList=null; this.refreshSeason=null;
-    if(!c.ieee){root.textContent='Select a water valve in the card editor.';return;}
     const node=(tag,text)=>{const x=document.createElement(tag);if(text!=null)x.textContent=text;return x;};
+    // The picker and a saved unbound card share the same stub. Dashboard edit mode
+    // also sets "preview", so only show sample data inside the actual picker.
+    const preview=!c.ieee&&this.getRootNode?.().host?.localName==='hui-card-picker';
+    if(!c.ieee&&!preview){
+      const zh=/^zh/i.test(this.h.language??this.h.locale?.language??'');
+      const card=node('ha-card'),notice=node('section');
+      notice.setAttribute('role','status');
+      notice.append(node('h3',zh?'尚未选择水阀设备':'No water valve selected'),
+        node('p',zh?'点击仪表盘右上角的铅笔，编辑这张卡片。在「设备（Device）」中选择水阀，点击「保存」，再点击「完成」。':
+          'Click the dashboard pencil and edit this card. Choose a water valve under Device, then click Save and Done.'),
+        node('small',zh?'选择设备后才能查看和编辑灌溉日程。':'Select a device to view and edit watering plans.'));
+      card.append(node('h2',zh?'灌溉日程':'Watering schedule'),notice);
+      root.append(node('style',`
+        :host{display:block}ha-card{display:block;padding:18px;color:#e9f4f2;background:#192626;border:1px solid #344747;border-radius:16px}
+        h2{font-size:1.3em;margin:0 0 14px}section{border-inline-start:4px solid #ffca82;padding:12px 14px;background:#2d3029;border-radius:6px}
+        h3{font-size:1.1em;color:#ffca82;margin:0}p{line-height:1.6;margin:8px 0}small{color:#c0cdca;line-height:1.5}
+      `),card);
+      return;
+    }
+    // Example plans stay inside this render and never enter the draft or report maps.
+    const examples=preview?[
+      {enabled:1,repeat:3,mask:42,date:'2000-01-01',time:'06:30',mode:0,total:45,name:'Morning'},
+      {enabled:1,repeat:3,mask:85,date:'2000-01-01',time:'18:00',mode:2,total:60,name:'Evening'}
+    ]:null;
     const style=node('style',':host{display:block}ha-card{display:block;padding:16px}h2{margin:0 0 8px}.tabs,.actions,.week{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}.slots{display:grid;gap:5px}.slots button{text-align:start}button,select,input{font:inherit;color:var(--primary-text-color);background:var(--card-background-color);border:1px solid var(--divider-color,#999);border-radius:6px;padding:7px}button{cursor:pointer}button:disabled{opacity:.6}.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px}.fields label{display:grid;gap:4px}[hidden]{display:none!important}output{display:block;margin-top:8px}');
     const card=node('ha-card'), tabs=node('div'), list=node('div'), warning=node('p'), panel=node('section'), status=node('output');
     tabs.className='tabs';list.className='slots';status.setAttribute('role','status');
@@ -382,6 +417,7 @@ class SwvSchedule extends SingleOutletSchedule {
     const record=(slot,ep=this.ep)=>this.cacheState?.attributes?.slots?.[reportKey(ep,slot)];
     const decoded=new WeakMap();
     const effective=(slot,ep=this.ep)=>{
+      if(preview)return examples[slot];
       const key=reportKey(ep,slot);
       if(this.staged.has(key))return this.staged.get(key);
       const row=record(slot,ep),payload=row?.[row.latest]?.payload;
@@ -426,7 +462,7 @@ class SwvSchedule extends SingleOutletSchedule {
       if(busy()){outletSelect.value=String(this.ep);return;}
       this.ep=Number(outletSelect.value);this.selected=null;this.render();
     };
-    if(c.outlets===2){outletLabel.append(outletSelect);tabs.append(outletLabel);}
+    if(!preview&&c.outlets===2){outletLabel.append(outletSelect);tabs.append(outletLabel);}
     style.textContent+='ha-card{--mint:#79e4ce;background:#192626;color:#e9f4f2;border:1px solid #344747;border-radius:16px;color-scheme:dark}button,select,input{background:#213332;color:#e9f4f2;border-color:#49615e}button[aria-pressed=true],button.primary{background:var(--mint);color:#102521}.timeline{display:grid;gap:3px}.day{display:grid;grid-template-columns:4em 1fr;align-items:center;width:100%;text-align:left}.track{position:relative;display:block;height:14px;background:repeating-linear-gradient(90deg,#314644 0,#314644 calc(25% - 1px),#54716c 25%);border-radius:4px}.mark{position:absolute;height:100%;min-width:3px;border-radius:3px}.axis{display:flex;justify-content:space-between;margin-left:5em;font-size:.75em}.row{display:flex;flex-wrap:wrap;align-items:center;gap:5px;border-bottom:1px solid #344747;padding:6px 0}.outlet-picker{display:inline-flex;align-items:center;gap:10px;font-weight:600}.outlet-picker select{min-width:8em}.plan-info{display:flex;flex:1 1 15em;flex-wrap:wrap;align-items:baseline;gap:4px 10px;min-width:0;overflow-wrap:anywhere}.plan-info strong{font-variant-numeric:tabular-nums}.plan-info small{color:#b6c9c7}.plan-actions{display:flex;gap:4px;margin-left:auto}.row{padding:10px 0}.plan-toolbar{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}.plan-toolbar h3{margin:0}.nav{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}';
     style.textContent+=`
       :host{container-type:inline-size;min-width:0}
@@ -449,6 +485,10 @@ class SwvSchedule extends SingleOutletSchedule {
         .row{padding:14px 0}
       }
     `;
+    if(preview){
+      style.textContent+='.day{padding:6px 0}.nav h3{margin:4px 0}.row{padding:8px 0}.plan-info{gap:2px 10px}.plan-info small{flex-basis:100%}';
+      tabs.hidden=true;
+    }
     const calendar=node('section'), toolbar=node('div'), footer=node('div');toolbar.className='actions';footer.className='actions plan-footer';
     card.insertBefore(calendar,list);card.insertBefore(toolbar,list);card.append(footer);
     const jump=(slot,p)=>{
@@ -463,29 +503,34 @@ class SwvSchedule extends SingleOutletSchedule {
     this.updateList=()=>{
       const monday=+now-((now.getUTCDay()+6)%7)*dayMs+this.week*7*dayMs;
       warning.hidden=Boolean(this.sendDomain&&this.available);
-      warning.textContent=this.sendDomain?'Waiting for the HA schedule service.':
+      warning.textContent=preview?'Preview only. Select a water valve in the card editor.':this.sendDomain?'Waiting for the HA schedule service.':
         !this.available?'ZHA schedule commands are unavailable. Check the valve device handler.':
         this.local?.memoryOnly?'Browser storage unavailable. Plans are remembered only while this card is open.':
         'Local history on this browser. Unknown slots may contain plans.';
       calendar.replaceChildren();toolbar.replaceChildren();footer.replaceChildren();list.replaceChildren();
       const nav=node('div');nav.className='nav';
-      nav.append(node('h3','Weekly watering'),button('‹',()=>{this.week--;this.updateList();}),
+      nav.append(node('h3','Weekly watering'));
+      if(!preview)nav.append(button('‹',()=>{this.week--;this.updateList();}),
         node('small',new Date(monday).toISOString().slice(0,10)+' – '+new Date(monday+6*dayMs).toISOString().slice(5,10)),
-        button('›',()=>{this.week++;this.updateList();}));calendar.append(nav);
+        button('›',()=>{this.week++;this.updateList();}));
+      calendar.append(nav);
       for(let day=0;day<7;day++){
         const ms=monday+day*dayMs,track=node('span');track.className='track';
-        const row=button('',()=>{this.day=day;this.updateList();});row.className='day';
-        row.setAttribute('aria-pressed',String(this.day===day));row.append(node('span',dayNames[(day+1)%7]),track);
+        const row=preview?node('div'):button('',()=>{this.day=day;this.updateList();});row.className='day';
+        if(!preview)row.setAttribute('aria-pressed',String(this.day===day));
+        row.append(node('span',dayNames[(day+1)%7]),track);
         for(let i=0;i<6;i++){const p=effective(i);for(const [begin,end] of blocks(p,ms)){
           const mark=node('span');mark.className='mark';mark.style.cssText='left:'+begin/14.4+'%;width:'+(end-begin)/14.4+'%;background:'+['#79e4ce','#b9a5ff','#ffca82'][p.mode];mark.title=p.time+' '+(p.name||'');track.append(mark);
         }}calendar.append(row);
       }
-      const axis=node('div');axis.className='axis';for(const h of ['00','06','12','18','24'])axis.append(node('span',h+':00'));calendar.append(axis,
-        node('small','Mint: duration · Purple: volume start · Amber: intermittent window'));
-      const add=button('New plan',()=>{const i=allocate();if(i!==undefined)jump(i);});add.disabled=allocate()===undefined;add.className='primary';
-      toolbar.className='plan-toolbar';
-      const dateLabel=this.day==null?'Watering plans':dayNames[(this.day+1)%7]+' · '+new Date(monday+this.day*dayMs).toISOString().slice(5,10);
-      toolbar.append(node('h3',dateLabel),button('All plans',()=>{this.day=null;this.updateList();}),add);
+      const axis=node('div');axis.className='axis';for(const h of ['00','06','12','18','24'])axis.append(node('span',h+':00'));calendar.append(axis);
+      if(!preview){
+        calendar.append(node('small','Mint: duration · Purple: volume start · Amber: intermittent window'));
+        const add=button('New plan',()=>{const i=allocate();if(i!==undefined)jump(i);});add.disabled=allocate()===undefined;add.className='primary';
+        toolbar.className='plan-toolbar';
+        const dateLabel=this.day==null?'Watering plans':dayNames[(this.day+1)%7]+' · '+new Date(monday+this.day*dayMs).toISOString().slice(5,10);
+        toolbar.append(node('h3',dateLabel),button('All plans',()=>{this.day=null;this.updateList();}),add);
+      }
       const plans=[];
       for(let i=0;i<6;i++){
         const key=reportKey(this.ep,i), staged=this.staged.has(key), entry=record(i);
@@ -508,6 +553,7 @@ class SwvSchedule extends SingleOutletSchedule {
             +p.repeat===2?'Every '+p.days+' days':repeatNames[p.repeat];
           info.append(node('strong',p.time),node('span',[p.name,amount].filter(Boolean).join(' · ')),
             node('small',[repeat,+p.enabled?'Enabled':'Disabled',removing?'Pending removal':staged?'Draft':''].filter(Boolean).join(' · ')));
+          if(preview){row.append(info);list.append(row);continue;}
           info.title=staged?'Unsaved changes':entry?.latest==='sent'?'Sent · unconfirmed':'Device report';
         }else info.append(node('span',removing?'Pending removal':'Unsupported plan'));
         actions.append(button('Edit',()=>jump(i)));
@@ -524,6 +570,7 @@ class SwvSchedule extends SingleOutletSchedule {
         }
         row.append(info,actions);list.append(row);
       }
+      if(preview)return;
       if(!list.childElementCount)list.append(node('small',this.day==null?'No known plans for this outlet':'No cached plans on this day'));
       const discard=button('Discard changes',()=>{this.staged.clear();this.drafts.clear();this.selected=null;this.render();});
       const commit=button('Save changes',async()=>{
@@ -624,4 +671,4 @@ class SwvSchedule extends SingleOutletSchedule {
 
 if (!customElements.get('swv-schedule')) customElements.define('swv-schedule',SwvSchedule);
 window.customCards=window.customCards||[];
-window.customCards.push({type:'swv-schedule',name:'SWV Schedule',description:'SONOFF watering schedule'});
+window.customCards.push({type:'swv-schedule',name:'SWV Schedule',preview:true,description:'SONOFF watering schedule'});

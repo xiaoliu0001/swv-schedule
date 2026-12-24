@@ -48,6 +48,7 @@ HA 2026.11 起使用 **Settings → Marketplace**。在使用 HACS 的旧版 HA 
 
 | 如果你看到这个界面 | 下一步 |
 |---|---|
+| **尚未选择水阀设备** 或 **No water valve selected** | 添加列表里的两条计划仅供预览。点击仪表盘右上角的铅笔，编辑卡片，在 **Device** 中选择水阀，点击 **Save → Done**。 |
 | **Favorite entities**，列出了童锁、开关等实体 | 关闭弹窗，从侧栏打开第 2 步的仪表盘。 |
 | **Choose a view**，下拉框里只有 **Map** | 点 **Cancel**，回到仪表盘，从铅笔进入编辑模式。 |
 | 右上角的 **＋** 弹出 **Add device / Create automation** | 收起菜单，点最右侧的铅笔，再点分区里面的 **＋**。 |
